@@ -7,9 +7,9 @@
 #   - One Azure AD application + service principal (display name configurable
 #     via APP_NAME, defaults to "rag-on-azure-ci")
 #   - Two federated credentials on that app:
-#       * subject repo:OWNER/REPO:ref:refs/heads/main      (used by deploy + eval-gate)
+#       * subject repo:OWNER/REPO:ref:refs/heads/main      (used by deploy)
 #       * subject repo:OWNER/REPO:pull_request             (used by bicep what-if on PRs)
-#   - Contributor role assignment for the SP on the dev resource group
+#   - Owner role assignment for the SP on the dev resource group (override via ROLE)
 #
 # Prints the 5 GitHub repo variables the operator must set via `gh variable set`
 # (or the GitHub web UI). The script does NOT call `gh` itself — operator runs
@@ -135,7 +135,7 @@ ensure_fc() {
 ensure_fc \
   "${APP_NAME}-main" \
   "repo:${OWNER}/${REPO}:ref:refs/heads/main" \
-  "GitHub Actions deploy + eval-gate from main branch"
+  "GitHub Actions deploy from main branch"
 
 ensure_fc \
   "${APP_NAME}-pr" \

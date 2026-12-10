@@ -15,7 +15,7 @@ against the following threats:
 | Threat | Mitigation |
 | --- | --- |
 | API key leaked in repo | Managed identity end-to-end; `gitleaks` pre-commit + push protection; `.env*` gitignored; secrets never appear in Bicep parameter files (`infra/main.parameters.json` is gitignored). |
-| Long-lived CI secret leaked | OIDC federation to Azure AD via GitHub Actions; no service principal secret is stored. The cross-repo `publish-benchmarks` job uses a GitHub App install token minted per run via `actions/create-github-app-token@v1`, not a PAT. |
+| Long-lived CI secret leaked | OIDC federation to Azure AD via GitHub Actions; no service principal secret is stored. |
 | Cross-tenant data leak | `TenantAwareSearchClient.hybrid_search` makes the `tenant_id` argument non-optional at both runtime and `mypy --strict` time. Two integration tests prove the boundary holds (see "Tenant isolation invariant" below). |
 | Prompt injection extracts other tenants' data | Tenant filter applied at the retrieval boundary, before the LLM ever sees chunks. The LLM cannot retrieve what `TenantAwareSearchClient` never returned. |
 | Citation hallucination | The `generate` node validates every cited chunk ID against the retrieved set; one strict-prompt retry, then `CitationContractError` → HTTP 502. The empty-retrieval short-circuit returns a fixed answer without the LLM if no chunks were retrieved (defense in depth against the LLM filling in from training data). |
@@ -30,8 +30,6 @@ What lives where, who can read it, how it rotates.
 | Secret | Storage | Read by | Write by | Rotation |
 | --- | --- | --- | --- | --- |
 | `jwt-signing-key` (RSA-2048 PEM) | Azure Key Vault `kv-${prefix}-${env}-${suffix}` | Container App managed identity (`Key Vault Secrets User` role) | Operator only. Bicep declares the secret resource but never sets its value — see [`AGENTS.md`](../AGENTS.md) `jwt-signing-key is operator-managed`. | Manual today: rotate the secret in Key Vault, restart the Container App. The auth verifier caches the public PEM for 5 minutes. |
-| `OPENAI_API_KEY` (eval-gate only) | GitHub Actions secret | `eval-gate` job in `ci.yml` | Operator (`gh secret set`) | Manual; coverage limited to the eval-gate's gpt-4o-mini calls. The deployed app uses Azure OpenAI via managed identity, not this key. |
-| `LLMSHOT_APP_PRIVATE_KEY` (GitHub App PEM) | GitHub Actions secret | `publish-benchmarks` job in `ci.yml` | Operator | App-side rotation: regenerate the App's private key in GitHub UI, replace the secret. |
 | `AZURE_CLIENT_ID` (CI federated identity SP) | GitHub Actions repo variable | OIDC login steps in `ci.yml` | Bootstrap script (`scripts/bootstrap-oidc.sh`) | The principal itself doesn't hold a secret; rotation = re-running bootstrap to issue a new federated credential subject. |
 | Azure resource credentials (managed identity tokens) | Per-resource MI; not persisted | All Azure SDK calls from the Container App | Azure platform | Auto, per token TTL. |
 
@@ -94,8 +92,7 @@ take before promoting the stack to handle real traffic or real data.
 Phase 1 ships a single AAD app registration (`rag-on-azure-ci`) with
 two federated credentials:
 
-- subject `repo:OWNER/REPO:ref:refs/heads/main` — used by deploy +
-  eval-gate
+- subject `repo:OWNER/REPO:ref:refs/heads/main` — used by deploy
 - subject `repo:OWNER/REPO:pull_request` — used by bicep what-if
 
 Both credentials map to the same service principal, which holds
@@ -117,7 +114,7 @@ Split into two app registrations.
   what-if` (read-only simulation). Cannot deploy even if the workflow
   YAML is compromised.
 - `rag-on-azure-ci-main` — federated to `:ref:refs/heads/main`,
-  granted `Owner` on the dev RG. Used by deploy + eval-gate.
+  granted `Owner` on the dev RG. Used by deploy.
 
 `scripts/bootstrap-oidc.sh` would extend to provision both apps, and
 `ci.yml` would reference different `client-id` values per job — the
@@ -179,7 +176,7 @@ previous PEMs during the rollover window.
 Phase 1 ships a single AAD app registration (`rag-on-azure-ci`) with two
 federated credentials:
 
-- subject `repo:OWNER/REPO:ref:refs/heads/main` — used by deploy + eval-gate
+- subject `repo:OWNER/REPO:ref:refs/heads/main` — used by deploy
 - subject `repo:OWNER/REPO:pull_request` — used by bicep what-if
 
 Both credentials map to the same service principal, which holds `Owner`
@@ -199,7 +196,7 @@ Split into two app registrations.
   on the dev RG. Sufficient for `az deployment group what-if` (read-only
   simulation). Cannot deploy even if the workflow YAML is compromised.
 - `rag-on-azure-ci-main` — federated to `:ref:refs/heads/main`, granted
-  `Owner` on the dev RG. Used by deploy + eval-gate.
+  `Owner` on the dev RG. Used by deploy.
 
 `scripts/bootstrap-oidc.sh` would extend to provision both apps, and
 `ci.yml` would reference different `client-id` values per job — the

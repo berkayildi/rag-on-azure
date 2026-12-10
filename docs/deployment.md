@@ -1,7 +1,7 @@
 # Deployment runbook
 
 Day-1 walkthrough for standing this stack up from a clean checkout to
-a working `https://${dev_fqdn}/query` endpoint with eval-gate green
+a working `https://${dev_fqdn}/query` endpoint and a green CI run
 on main. Every step assumes the operator has the prerequisites listed
 below and is logged into the right Azure tenant.
 
@@ -81,8 +81,6 @@ Edit `infra/main.parameters.json` and set:
   one CI build, or you can build + push locally first (see step 5
   below). The Bicep parameter is required precisely so a deploy can't
   silently regress to a mutable tag.
-- `ciPrincipalId` — for the first manual deploy, leave empty. CI
-  fills this in from `vars.AZURE_CI_PRINCIPAL_ID` after step 6.
 
 ## Step 4 — Provision infrastructure
 
@@ -233,67 +231,21 @@ gh variable set AZURE_LOCATION --body swedencentral
 ```
 
 The federated credential subjects in the AAD app cover both
-`refs/heads/main` (deploy + eval-gate) and `pull_request` (bicep
+`refs/heads/main` (deploy) and `pull_request` (bicep
 what-if). PR-side jobs and main-side jobs share the same service
 principal today; the two-app split is documented in
 [`docs/security.md`](security.md) as a hardening upgrade.
 
-## Step 10 — Operator setup for eval-gate
+## Step 10 — First green CI run on main
 
-The eval-gate job calls Azure OpenAI from the GitHub runner via
-`mcp-llm-eval`'s OpenAI provider, which uses an OpenAI-direct API key
-(not the managed identity used by the deployed app).
+Set `AZURE_DEPLOYED` to `true`, then push a trivial commit to main
+(or merge the bootstrap PR). Watch all 8 jobs of `ci.yml` go green:
+`lint → gitleaks → bicep-validate → unit → integration → build →
+bicep-whatif → deploy`.
 
 ```bash
-# OpenAI direct key for the eval-gate runner
-gh secret set OPENAI_API_KEY      # paste your OpenAI API key
-
-# CI principal SP object ID (for the Search Index Data Reader role)
-SP_OBJECT_ID=$(az ad sp show --id $AZURE_CLIENT_ID --query id -o tsv)
-gh variable set AZURE_CI_PRINCIPAL_ID --body "$SP_OBJECT_ID"
+gh variable set AZURE_DEPLOYED --body true
 ```
-
-Re-deploy after setting `AZURE_CI_PRINCIPAL_ID` so the role
-assignment lands.
-
-## Step 11 — Operator setup for `publish-benchmarks`
-
-The cross-repo push of eval results to `llm-benchmarks` uses a
-GitHub App install token (see [`§13`](design/rag-on-azure.md) of the
-design spec).
-
-1. Create a GitHub App in your account: name e.g.
-   `rag-on-azure-llmshot-publisher`. Permission: **Contents: read &
-   write**. Scope: only the `llm-benchmarks` repo.
-2. Generate the App private key, install the App on your account
-   scoped to `llm-benchmarks`.
-3. Set the GitHub Actions secret + variables:
-
-   ```bash
-   gh secret set LLMSHOT_APP_PRIVATE_KEY < path/to/app-private-key.pem
-   gh variable set LLMSHOT_APP_ID --body <numeric-app-id>
-   gh variable set LLMSHOT_PUSH_ENABLED --body true
-   ```
-
-The `publish-benchmarks` job is gated on `LLMSHOT_PUSH_ENABLED ==
-'true'` and uses `continue-on-error: true`, so it is silently skipped
-on forks where the variables aren't set, and never fails the CI run
-on a transient push problem.
-
-## Step 12 — First green CI run on main
-
-Push a trivial commit to main (or merge the bootstrap PR) and watch
-all 10 jobs of `ci.yml` go green: `lint → gitleaks → bicep-validate →
-unit → integration → build → bicep-whatif → deploy → eval-gate →
-publish-benchmarks`. Eval-gate measurements should land within the
-calibrated thresholds defined in `eval/.eval-gate.yml`. The
-publish-benchmarks job pushes the latest pointer + history pair to
-`llm-benchmarks/retrieval/`.
-
-If eval-gate trips on first run with the seeded corpus, the right
-move is to recalibrate the thresholds (separate commit), not to
-loosen `eval/golden.jsonl`. The golden dataset is the contract; the
-thresholds are tunable.
 
 ## Tear-down
 
@@ -319,7 +271,7 @@ quirks`. The ones most likely to cost you minutes on a first deploy:
 - **`make apply` regression to `latest-dev`** — closed in v1; the
   Bicep `containerImage` parameter is now required so this can't
   happen.
-- **`bicep-whatif` shows `ciPrincipalId` role assignment as
-  would-be-deleted on subsequent PRs.** Misleading visual after the
-  first apply; real diff against live state is empty. Documented in
-  AGENTS.md.
+- **`ciPrincipalId` is no longer a template parameter.** If your
+  local `infra/main.parameters.json` still has it, delete the key, or
+  `make plan` and `make apply` fail with "parameters ... are not
+  present in the original template".

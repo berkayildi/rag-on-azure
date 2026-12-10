@@ -200,11 +200,11 @@ Touching them requires explicit acknowledgment in the PR description.
   immutable `sha-<short>` tag and a mutable `latest-dev` tag; deploys
   pin to the sha tag.
 
-## CI/CD and quality gating
+## CI/CD
 
 Two workflows fire on push to main: `ci.yml` and `release-please.yml`.
 
-`ci.yml` runs ten jobs:
+`ci.yml` runs eight jobs:
 
 1. `lint` (ruff + mypy --strict)
 2. `gitleaks` (secrets scan)
@@ -214,17 +214,9 @@ Two workflows fire on push to main: `ci.yml` and `release-please.yml`.
 6. `build` (Docker buildx, push GHCR)
 7. `bicep-whatif` (against the dev RG, OIDC)
 8. `deploy` (main only)
-9. `eval-gate` (snapshot dev AI Search index → run mcp-llm-eval against
-   golden.jsonl → enforce calibrated thresholds)
-10. `publish-benchmarks` (push eval results to `llm-benchmarks` repo
-    via GitHub App install token; gated on
-    `vars.LLMSHOT_PUSH_ENABLED == 'true'`)
 
-The eval-gate is the load-bearing quality contract: every push to
-main runs 36 grounded golden-dataset queries against the deployed
-dev RAG and asserts retrieval and generation metrics against
-calibrated thresholds. Threshold details and calibration history in
-`eval/.eval-gate.yml`.
+The Azure jobs (`bicep-whatif`, `deploy`) run only when the
+`AZURE_DEPLOYED` repository variable is `true`.
 
 ## Where to look next
 

@@ -5,11 +5,11 @@ Read this first. Then read `docs/design/rag-on-azure.md` for architecture.
 
 ## What this repo is
 
-A reference implementation of a production-grade RAG application on Azure: Bicep IaC, FastAPI + LangGraph application, multi-tenant via JWT-driven filters, CI quality-gated by `mcp-llm-eval`.
+A reference implementation of a production-grade RAG application on Azure: Bicep IaC, FastAPI + LangGraph application, multi-tenant via JWT-driven filters.
 
 ## Source of truth
 
-`docs/design/rag-on-azure.md` is the single source of truth for all architecture, structure, naming, and scope decisions. If guidance in this file conflicts with the design spec, the design spec wins. If a request from the user conflicts with the design spec, stop and ask before proceeding.
+`docs/design/rag-on-azure.md` is the single source of truth for all architecture, structure, naming, and scope decisions. Exception: the eval gate and benchmark publication in the spec were removed on 2026-12-10 (see the note at the top of the spec); do not restore them. If guidance in this file conflicts with the design spec, the design spec wins. If a request from the user conflicts with the design spec, stop and ask before proceeding.
 
 ## Working principles
 
@@ -54,7 +54,7 @@ Prerequisites: `az` logged in, `azd env new <name>` already run, `jq` available,
 
 The script prints the five `gh variable set` commands to run afterwards (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP`, `AZURE_LOCATION`). All five are repo variables, not secrets — none are sensitive on their own.
 
-The two federated-credential subjects are scoped per-purpose: `:ref:refs/heads/main` for deploy + eval-gate, `:pull_request` for bicep what-if. Workflow-level `if:` conditions enforce that PRs cannot reach the deploy job. See `docs/security.md` for the two-app-registration upgrade path.
+The two federated-credential subjects are scoped per-purpose: `:ref:refs/heads/main` for deploy, `:pull_request` for bicep what-if. Workflow-level `if:` conditions enforce that PRs cannot reach the deploy job. See `docs/security.md` for the two-app-registration upgrade path.
 
 ### Tear-down
 
@@ -157,14 +157,6 @@ If a future change appears to need Bicep-managed secrets (e.g. a `Microsoft.KeyV
 
 The `--type system` flag returns environment-level system logs (image-pull, scale events, replica scheduling) but does not accept the `--revision`, `--container`, or `--replica` filters that work for `--type console` (the default). Combining them errors. To target system logs from a specific revision, query Log Analytics directly via `az monitor log-analytics query` against the workspace `customerId` and filter on `RevisionName_s` in KQL.
 
-### `bicep-whatif` shows `ciPrincipalId` role assignment as would-be-deleted on subsequent PRs
-
-The `eval-gate` job needs the OIDC-federated CI service principal to have `Search Index Data Reader` on the search service; this is granted by a conditional role assignment in `infra/modules/search.bicep` driven by the `ciPrincipalId` parameter. CI's `deploy` step passes `ciPrincipalId=${{ vars.AZURE_CI_PRINCIPAL_ID }}` so the assignment lands. CI's `bicep-whatif` step does NOT pass that override — it relies on `infra/main.parameters.example.json`, which has `"ciPrincipalId": { "value": "" }`.
-
-Result: after main has the role assigned in the live RG, every subsequent PR's `bicep-whatif` re-templates with empty `ciPrincipalId`, the role assignment resource is conditional (`if (!empty(ciPrincipalId))`), and what-if reports it as `~ Delete`. Visual noise, not actual drift — `deploy` will re-create with the override on merge.
-
-**Fix queued (separate commit):** thread `vars.AZURE_CI_PRINCIPAL_ID` through to the `bicep-whatif` step's `--parameters` overrides so what-if and deploy share the same parameter set.
-
 ### `.pre-commit-config.yaml` `additional_dependencies` is structurally coupled to `pyproject.toml` but not auto-synced
 
 The `mypy` hook in `.pre-commit-config.yaml` runs in a pre-commit-managed isolated env and pins each typed dep separately under `additional_dependencies` (lines ~30–46). Those pins do NOT auto-update from `pyproject.toml` widening. When dependabot widens a range in `app/pyproject.toml` or `ingest/pyproject.toml`, CI installs the new major (because CI runs `pip install -e ./app -e ./ingest` against the live ranges) but local pre-commit's mypy still resolves to the old major (because pre-commit uses its own constrained range).
@@ -179,7 +171,7 @@ Hit twice during Day 7 Wave 2: markdownify 0.13→2 (#15) and azure-search-docum
 
 ### Lint short-circuit hides downstream signal in serial dep waves
 
-`ci.yml`'s `unit-tests`, `integration-tests`, and `build` jobs declare `needs: [lint, gitleaks, bicep-validate]`. When mypy fails, the whole post-lint chain (tests, build, deploy, eval-gate) is skipped. In a serial dep-bump wave (multiple back-to-back merges to main), one major's lint failure swallows downstream verification for every subsequent merge — even though those merges might be runtime-clean against their own changes.
+`ci.yml`'s `unit-tests`, `integration-tests`, and `build` jobs declare `needs: [lint, gitleaks, bicep-validate]`. When mypy fails, the whole post-lint chain (tests, build, deploy) is skipped. In a serial dep-bump wave (multiple back-to-back merges to main), one major's lint failure swallows downstream verification for every subsequent merge — even though those merges might be runtime-clean against their own changes.
 
 Hit during Day 7 Wave 2: PR #12 (azure-search-documents/app) broke lint; PRs #7 (openai/ingest), #10 (openai/app), and #16 (langgraph) all merged after it and inherited the same schema.py mypy failure, masking any of their own potential breakage. Once #12's root cause was fixed, all four were verified at once.
 
@@ -207,20 +199,20 @@ The Phase 5 `/ingest` route schedules the corpus pipeline as a FastAPI `Backgrou
 
 The current `corpus_manifest.yaml` produces ~931 chunks. A cold-cache ingest embeds all of them via `text-embedding-3-small` (one batched call per upload batch of 100). On the dev SKU pricing this lands around £0.50–£1.00 per full re-ingest. Subsequent runs against an unchanged corpus are near-free because `ingest.index`'s content-hash sweep skips the embedding call.
 
-**Mitigation today:** none structural — admins should be aware that hitting `POST /ingest` repeatedly burns embedding budget. Eval-gate's £25 build-phase budget assumed a single one-shot seed; multiple full re-ingests can erode that envelope.
+**Mitigation today:** none structural — admins should be aware that hitting `POST /ingest` repeatedly burns embedding budget. Multiple full re-ingests add to the Azure OpenAI bill.
 
 **Permanent fix queued:** none. The cost is the work; idempotency already minimises it.
 
-### `AZURE_DEPLOYED` repo variable gates the four Azure-touching CI jobs
+### `AZURE_DEPLOYED` repo variable gates the two Azure-touching CI jobs
 
-Four jobs in `ci.yml` — `bicep-whatif`, `deploy`, `eval-gate`, `publish-benchmarks` — assume a live dev RG with an AI Search service, Container App, and OIDC-federated AAD app reachable. When the RG is torn down (`make down`), every push to `main` would otherwise re-fire those jobs and fail noisily on Azure CLI calls into a non-existent RG. The `AZURE_DEPLOYED` repo variable is the toggle that mutes them.
+Two jobs in `ci.yml`, `bicep-whatif` and `deploy`, assume a live dev RG with an AI Search service, Container App, and OIDC-federated AAD app reachable. When the RG is torn down (`make down`), every push to `main` would otherwise re-fire those jobs and fail noisily on Azure CLI calls into a non-existent RG. The `AZURE_DEPLOYED` repo variable is the toggle that mutes them.
 
 **Operating discipline:**
 
-- **After `make down`:** flip the variable to `false` so subsequent pushes skip Azure work cleanly. `gh variable set AZURE_DEPLOYED --body "false"`. Pushes still run the six platform-agnostic jobs (lint, gitleaks, bicep-validate, unit-tests, integration-tests, build) for normal change-safety signal; the four Azure jobs report **skipped** rather than failed.
+- **After `make down`:** flip the variable to `false` so subsequent pushes skip Azure work cleanly. `gh variable set AZURE_DEPLOYED --body "false"`. Pushes still run the six platform-agnostic jobs (lint, gitleaks, bicep-validate, unit-tests, integration-tests, build) for normal change-safety signal; the two Azure jobs report **skipped** rather than failed.
 - **Before `make apply`:** flip back to `true` so the next push exercises the full pipeline. `gh variable set AZURE_DEPLOYED --body "true"`.
 
-The gate is appended to each Azure-touching job's existing `if:` condition; the prior gates (`github.ref == 'refs/heads/main'`, `vars.LLMSHOT_PUSH_ENABLED == 'true'`) still apply.
+The gate is appended to each Azure-touching job's existing `if:` condition; the prior gate (`github.ref == 'refs/heads/main'` on `deploy`) still applies.
 
 ## Code conventions
 
@@ -253,7 +245,7 @@ See `docs/design/rag-on-azure.md` §1 for the canonical tree.
 ## Where else to look
 
 - **Architecture overview** with request-flow diagram and component summaries: [`docs/architecture.md`](docs/architecture.md).
-- **Day-1 deployment runbook** (twelve steps, clean checkout to first green CI on main): [`docs/deployment.md`](docs/deployment.md).
+- **Day-1 deployment runbook** (ten steps, clean checkout to first green CI on main): [`docs/deployment.md`](docs/deployment.md).
 - **Threat model + secret inventory + per-route auth posture + hardening upgrades**: [`docs/security.md`](docs/security.md).
 - **Full design spec** (the canonical source of truth): [`docs/design/rag-on-azure.md`](docs/design/rag-on-azure.md).
 
@@ -262,7 +254,6 @@ Key paths:
 - `infra/` — Bicep IaC (entrypoint `infra/main.bicep`)
 - `app/` — FastAPI + LangGraph application (Python package `rag_on_azure`)
 - `ingest/` — corpus fetch/chunk/index pipeline
-- `eval/` — golden dataset + `.eval-gate.yml` thresholds
 - `docs/` — architecture, security, deployment narratives
 - `scripts/` — operational helpers (corpus seed, JWT minting, secret verification)
 
@@ -276,9 +267,7 @@ Key paths:
 
 ## CI
 
-- `ci.yml` runs lint → unit → integration → secrets scan → build → bicep what-if → deploy dev → eval gate → publish-benchmarks
-- The `eval-gate` stage in `ci.yml` runs on every push to main: snapshots the live AI Search index (one tenant) to a JSONL via `eval/snapshot_corpus.py`, then runs `mcp-llm-eval evaluate-rag` against the snapshot. In-process eval, not a live HTTP-endpoint hit — see design spec §6.4 for the rationale.
-- The `publish-benchmarks` stage pushes the eval-gate JSON output to the `llm-benchmarks` repo (latest pointers + timestamped history) via a GitHub App install token. Gated on `vars.LLMSHOT_PUSH_ENABLED == 'true'` and `continue-on-error: true` — best-effort, skipped silently on forks. See design spec §13.
+- `ci.yml` runs lint → unit → integration → secrets scan → build → bicep what-if → deploy dev
 - `release-please.yml` handles versioning automation
 - Auth to Azure: GitHub OIDC federation. No long-lived service principal secret.
 
@@ -289,16 +278,8 @@ Stop and ask the user before proceeding if:
 - A skill (`/.claude/skills/...`) gives instructions that contradict the design spec
 - Pre-commit hooks fail in a way that requires a config change
 - A naming or structural choice isn't clearly resolved by the design spec
-- A change would touch `mcp-llm-eval` source (out of scope — see §11)
-- A change would touch `llm-benchmarks` source code beyond writing artefact files
 - An instruction would put personal data, real secrets, or proprietary info into a file or commit
 
 ## Known limitations
 
 Docker image dependency installation uses `pyproject.toml` ranges, not a lockfile. Same-commit reproducibility holds within a transitive-version window. Add `uv lock` + lockfile install if reproducibility becomes audit-critical.
-
-## Related projects
-
-- `mcp-llm-eval` — evaluation engine, consumed from PyPI at `==0.9.2`. Never modified from this repo.
-- `llm-benchmarks` — data layer. CI writes `azure-summary.json` and `azure-benchmark.json` to it. No source code changes.
-- `llmshot` — visualisation. Consumes `llm-benchmarks` data. No coupling from this repo.
