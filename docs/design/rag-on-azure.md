@@ -1,5 +1,7 @@
 # rag-on-azure — Design Specification
 
+> **Update 2026-12-10:** the eval gate, the `eval/` folder, the `mcp-llm-eval` dependency and benchmark publication to `llm-benchmarks` were removed. This affects §1 (tree), §6.1 to §6.4 (CI stages and eval config), §11, §12 (Definition of Done items on the eval gate) and §13. Those parts stay as the original design record and do not describe the current repo. The README and AGENTS.md describe the current state.
+
 **Status:** Draft v1.3
 **Author:** Berkay Yildirim
 **Last updated:** 8 May 2026

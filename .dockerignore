@@ -40,7 +40,6 @@ env/
 # Repo dirs not needed in the app image
 infra/
 docs/
-eval/
 scripts/
 app/tests/
 # ingest/src + ingest/pyproject.toml + ingest/corpus_manifest.yaml ship
